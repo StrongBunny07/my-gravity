@@ -45,6 +45,13 @@
       z-index: 10;
     }
 
+    .controls {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      pointer-events: auto;
+    }
+
     .badge {
       background: rgba(10, 16, 40, 0.55);
       border: 1px solid rgba(140, 180, 255, 0.22);
@@ -59,6 +66,32 @@
       align-items: center;
       gap: 8px;
       box-shadow: 0 4px 20px rgba(0, 0, 0, 0.35);
+    }
+
+    button.badge {
+      cursor: pointer;
+      font-family: inherit;
+      transition: border-color 0.2s ease, background 0.2s ease, transform 0.15s ease;
+    }
+
+    button.badge:hover {
+      background: rgba(22, 34, 78, 0.7);
+      border-color: rgba(155, 205, 255, 0.45);
+    }
+
+    button.badge:active {
+      transform: scale(0.96);
+    }
+
+    button.badge.active {
+      border-color: rgba(122, 215, 255, 0.55);
+      color: #e8f8ff;
+    }
+
+    button.badge svg {
+      width: 14px;
+      height: 14px;
+      flex-shrink: 0;
     }
 
     .dot {
@@ -102,7 +135,20 @@
       <span class="dot"></span>
       <span>Space Stones</span>
     </div>
-    <div class="badge" id="counter">Falling: 0</div>
+    <div class="controls">
+      <button class="badge" id="track-btn" type="button" title="Switch space ambience track" hidden>
+        <span id="track-label">Saturn</span>
+      </button>
+      <button class="badge" id="sound-btn" type="button" aria-pressed="false" title="Toggle space sound">
+        <svg id="sound-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M11 5L6 9H2v6h4l5 4V5z"></path>
+          <line x1="23" y1="9" x2="17" y2="15"></line>
+          <line x1="17" y1="9" x2="23" y2="15"></line>
+        </svg>
+        <span id="sound-label">Sound Off</span>
+      </button>
+      <div class="badge" id="counter">Falling: 0</div>
+    </div>
   </div>
 
   <div class="hint" id="hint">Tap or click anywhere to drop a space stone</div>
@@ -113,6 +159,263 @@
       const ctx = canvas.getContext("2d");
       const counterEl = document.getElementById("counter");
       const hintEl = document.getElementById("hint");
+      const soundBtn = document.getElementById("sound-btn");
+      const soundLabel = document.getElementById("sound-label");
+      const soundIcon = document.getElementById("sound-icon");
+      const trackBtn = document.getElementById("track-btn");
+      const trackLabel = document.getElementById("track-label");
+
+      // --- Space Audio Engine (NASA Public Domain recordings + Web Audio SFX) ---
+      const AMBIENT_TRACKS = [
+        { id: "saturn", label: "Saturn", src: "sounds/saturn-ambience.mp3", volume: 0.28 },
+        { id: "aurora", label: "Aurora", src: "sounds/saturn-aurora.ogg", volume: 0.24 },
+        { id: "drone", label: "Drone", src: null, volume: 0.2 },
+      ];
+
+      let audioCtx = null;
+      let masterGain = null;
+      let noiseBuffer = null;
+      let soundEnabled = false;
+      let userExplicitlyMuted = false;
+      let trackIndex = 0;
+      let ambientAudio = null;
+      let droneNodes = null;
+
+      function ensureAudioCtx() {
+        if (!audioCtx) {
+          const AudioCtx = window.AudioContext || window.webkitAudioContext;
+          if (!AudioCtx) return null;
+          audioCtx = new AudioCtx();
+          masterGain = audioCtx.createGain();
+          masterGain.gain.value = 0.8;
+          masterGain.connect(audioCtx.destination);
+
+          // Reusable white-noise buffer for comet & stone airy whooshes
+          const sampleRate = audioCtx.sampleRate;
+          noiseBuffer = audioCtx.createBuffer(1, sampleRate * 2, sampleRate);
+          const data = noiseBuffer.getChannelData(0);
+          for (let i = 0; i < data.length; i++) {
+            data[i] = Math.random() * 2 - 1;
+          }
+        }
+        if (audioCtx.state === "suspended") {
+          audioCtx.resume().catch(() => {});
+        }
+        return audioCtx;
+      }
+
+      function stopDrone() {
+        if (!droneNodes) return;
+        const { gain, oscs } = droneNodes;
+        const now = audioCtx ? audioCtx.currentTime : 0;
+        if (audioCtx) {
+          gain.gain.cancelScheduledValues(now);
+          gain.gain.setTargetAtTime(0.0001, now, 0.25);
+        }
+        setTimeout(() => {
+          oscs.forEach((o) => {
+            try { o.stop(); } catch (_) {}
+          });
+        }, 700);
+        droneNodes = null;
+      }
+
+      function startDrone() {
+        const ac = ensureAudioCtx();
+        if (!ac || droneNodes) return;
+
+        const filter = ac.createBiquadFilter();
+        filter.type = "lowpass";
+        filter.frequency.value = 260;
+
+        const gain = ac.createGain();
+        gain.gain.value = 0.0001;
+        gain.gain.setTargetAtTime(0.16, ac.currentTime, 0.8);
+
+        const freqs = [55, 82.41, 110.2];
+        const oscs = freqs.map((f, i) => {
+          const osc = ac.createOscillator();
+          osc.type = i === 0 ? "sine" : "triangle";
+          osc.frequency.value = f;
+          const g = ac.createGain();
+          g.gain.value = i === 0 ? 0.55 : 0.2;
+          osc.connect(g);
+          g.connect(filter);
+          osc.start();
+          return osc;
+        });
+
+        filter.connect(gain);
+        gain.connect(masterGain);
+        droneNodes = { gain, oscs };
+      }
+
+      function stopAmbient() {
+        if (ambientAudio) {
+          ambientAudio.pause();
+          ambientAudio = null;
+        }
+        stopDrone();
+      }
+
+      function startAmbient() {
+        stopAmbient();
+        if (!soundEnabled) return;
+
+        const track = AMBIENT_TRACKS[trackIndex];
+        trackLabel.textContent = track.label;
+
+        if (!track.src) {
+          startDrone();
+          return;
+        }
+
+        const audio = new Audio(track.src);
+        audio.loop = true;
+        audio.volume = track.volume;
+        audio.preload = "auto";
+        ambientAudio = audio;
+
+        audio.play().catch(() => {
+          // Gracefully fall back to synthesized cosmic drone if file/format fails
+          if (ambientAudio === audio && soundEnabled) {
+            ambientAudio = null;
+            startDrone();
+          }
+        });
+      }
+
+      function updateSoundUI() {
+        soundBtn.classList.toggle("active", soundEnabled);
+        soundBtn.setAttribute("aria-pressed", String(soundEnabled));
+        soundLabel.textContent = soundEnabled ? "Sound On" : "Sound Off";
+        trackBtn.hidden = !soundEnabled;
+        soundIcon.innerHTML = soundEnabled
+          ? '<path d="M11 5L6 9H2v6h4l5 4V5z"></path><path d="M15.54 8.46a5 5 0 0 1 0 7.07"></path><path d="M19.07 4.93a10 10 0 0 1 0 14.14"></path>'
+          : '<path d="M11 5L6 9H2v6h4l5 4V5z"></path><line x1="23" y1="9" x2="17" y2="15"></line><line x1="17" y1="9" x2="23" y2="15"></line>';
+      }
+
+      function setSoundEnabled(enabled, explicit = false) {
+        soundEnabled = enabled;
+        if (explicit) userExplicitlyMuted = !enabled;
+        if (enabled) {
+          ensureAudioCtx();
+          startAmbient();
+        } else {
+          stopAmbient();
+        }
+        updateSoundUI();
+      }
+
+      function playStoneDropSound(x, radius) {
+        if (!soundEnabled) return;
+        const ac = ensureAudioCtx();
+        if (!ac || ac.state !== "running") return;
+
+        const now = ac.currentTime;
+        const panVal = width > 0 ? Math.max(-0.85, Math.min(0.85, (x / width) * 2 - 1)) : 0;
+        const dest = ac.createStereoPanner ? ac.createStereoPanner() : masterGain;
+        if (dest !== masterGain) {
+          dest.pan.value = panVal;
+          dest.connect(masterGain);
+        }
+
+        // Size-mapped soft cosmic thump
+        const norm = Math.max(0, Math.min(1, (radius - 18) / 12));
+        const baseFreq = 165 - norm * 55;
+        const thump = ac.createOscillator();
+        const thumpGain = ac.createGain();
+        thump.type = "sine";
+        thump.frequency.setValueAtTime(baseFreq, now);
+        thump.frequency.exponentialRampToValueAtTime(42, now + 0.24);
+        thumpGain.gain.setValueAtTime(0.001, now);
+        thumpGain.gain.linearRampToValueAtTime(0.18, now + 0.012);
+        thumpGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.34);
+        thump.connect(thumpGain);
+        thumpGain.connect(dest);
+        thump.start(now);
+        thump.stop(now + 0.36);
+
+        // Delicate crystalline mineral ping
+        const ping = ac.createOscillator();
+        const pingGain = ac.createGain();
+        ping.type = "triangle";
+        ping.frequency.setValueAtTime(620 - norm * 160 + rand(-40, 60), now);
+        ping.frequency.exponentialRampToValueAtTime(310, now + 0.28);
+        pingGain.gain.setValueAtTime(0.001, now);
+        pingGain.gain.linearRampToValueAtTime(0.045, now + 0.008);
+        pingGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.3);
+        ping.connect(pingGain);
+        pingGain.connect(dest);
+        ping.start(now);
+        ping.stop(now + 0.32);
+
+        // Faint falling dust whoosh
+        if (noiseBuffer) {
+          const src = ac.createBufferSource();
+          src.buffer = noiseBuffer;
+          const filter = ac.createBiquadFilter();
+          filter.type = "bandpass";
+          filter.frequency.setValueAtTime(1400, now);
+          filter.frequency.exponentialRampToValueAtTime(280, now + 0.48);
+          filter.Q.value = 1.6;
+          const g = ac.createGain();
+          g.gain.setValueAtTime(0.001, now);
+          g.gain.linearRampToValueAtTime(0.04, now + 0.05);
+          g.gain.exponentialRampToValueAtTime(0.0001, now + 0.5);
+          src.connect(filter);
+          filter.connect(g);
+          g.connect(dest);
+          src.start(now, rand(0, 1), 0.52);
+        }
+      }
+
+      function playCometWhoosh(fromLeft) {
+        if (!soundEnabled) return;
+        const ac = ensureAudioCtx();
+        if (!ac || ac.state !== "running" || !noiseBuffer) return;
+
+        const now = ac.currentTime;
+        const dur = 1.7;
+        const src = ac.createBufferSource();
+        src.buffer = noiseBuffer;
+
+        const filter = ac.createBiquadFilter();
+        filter.type = "bandpass";
+        filter.Q.value = 2.6;
+        filter.frequency.setValueAtTime(380, now);
+        filter.frequency.exponentialRampToValueAtTime(1100, now + dur * 0.45);
+        filter.frequency.exponentialRampToValueAtTime(260, now + dur);
+
+        const g = ac.createGain();
+        g.gain.setValueAtTime(0.0001, now);
+        g.gain.linearRampToValueAtTime(0.045, now + dur * 0.35);
+        g.gain.exponentialRampToValueAtTime(0.0001, now + dur);
+
+        src.connect(filter);
+        filter.connect(g);
+
+        if (ac.createStereoPanner) {
+          const pan = ac.createStereoPanner();
+          pan.pan.setValueAtTime(fromLeft ? -0.85 : 0.85, now);
+          pan.pan.linearRampToValueAtTime(fromLeft ? 0.85 : -0.85, now + dur);
+          g.connect(pan);
+          pan.connect(masterGain);
+        } else {
+          g.connect(masterGain);
+        }
+
+        src.start(now, rand(0, 0.25), dur + 0.05);
+      }
+
+      soundBtn.addEventListener("click", () => {
+        setSoundEnabled(!soundEnabled, true);
+      });
+
+      trackBtn.addEventListener("click", () => {
+        trackIndex = (trackIndex + 1) % AMBIENT_TRACKS.length;
+        if (soundEnabled) startAmbient();
+      });
 
       let width = 0;
       let height = 0;
@@ -349,6 +652,10 @@
           tailLength: rand(120, 240),
           palette,
         });
+
+        if (!initial) {
+          playCometWhoosh(fromLeft);
+        }
       }
 
       function spawnSpaceStone(x, y) {
@@ -438,6 +745,7 @@
         if (droppedCount >= 3) {
           hintEl.classList.add("hidden");
         }
+        playStoneDropSound(x, radius);
       }
 
       function drawStars() {
@@ -907,6 +1215,9 @@
       // Pointerdown handles mouse, touch, stylus & multi-touch cleanly
       canvas.addEventListener("pointerdown", (e) => {
         e.preventDefault();
+        if (!soundEnabled && !userExplicitlyMuted) {
+          setSoundEnabled(true, false);
+        }
         const rect = canvas.getBoundingClientRect();
         spawnSpaceStone(e.clientX - rect.left, e.clientY - rect.top);
       });
