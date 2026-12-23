@@ -1,0 +1,922 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Cosmic Drop — Falling Space Stones</title>
+  <style>
+    * {
+      margin: 0;
+      padding: 0;
+      box-sizing: border-box;
+    }
+
+    html,
+    body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #030510;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      color: #e6eeff;
+      user-select: none;
+      -webkit-user-select: none;
+      -webkit-tap-highlight-color: transparent;
+      touch-action: none;
+    }
+
+    canvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+      cursor: crosshair;
+      touch-action: none;
+    }
+
+    .hud {
+      position: fixed;
+      top: 16px;
+      left: 16px;
+      right: 16px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      pointer-events: none;
+      z-index: 10;
+    }
+
+    .badge {
+      background: rgba(10, 16, 40, 0.55);
+      border: 1px solid rgba(140, 180, 255, 0.22);
+      backdrop-filter: blur(8px);
+      -webkit-backdrop-filter: blur(8px);
+      border-radius: 999px;
+      padding: 7px 14px;
+      font-size: 13px;
+      letter-spacing: 0.03em;
+      color: rgba(230, 238, 255, 0.9);
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      box-shadow: 0 4px 20px rgba(0, 0, 0, 0.35);
+    }
+
+    .dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: #7ad7ff;
+      box-shadow: 0 0 10px #7ad7ff;
+    }
+
+    .hint {
+      position: fixed;
+      bottom: 20px;
+      left: 50%;
+      transform: translateX(-50%);
+      padding: 8px 18px;
+      border-radius: 999px;
+      background: rgba(10, 16, 40, 0.52);
+      border: 1px solid rgba(140, 180, 255, 0.2);
+      backdrop-filter: blur(6px);
+      -webkit-backdrop-filter: blur(6px);
+      font-size: 13px;
+      letter-spacing: 0.02em;
+      color: rgba(220, 232, 255, 0.85);
+      pointer-events: none;
+      white-space: nowrap;
+      transition: opacity 0.8s ease;
+      z-index: 10;
+    }
+
+    .hint.hidden {
+      opacity: 0;
+    }
+  </style>
+</head>
+<body>
+  <canvas id="space"></canvas>
+
+  <div class="hud">
+    <div class="badge">
+      <span class="dot"></span>
+      <span>Space Stones</span>
+    </div>
+    <div class="badge" id="counter">Falling: 0</div>
+  </div>
+
+  <div class="hint" id="hint">Tap or click anywhere to drop a space stone</div>
+
+  <script>
+    (() => {
+      const canvas = document.getElementById("space");
+      const ctx = canvas.getContext("2d");
+      const counterEl = document.getElementById("counter");
+      const hintEl = document.getElementById("hint");
+
+      let width = 0;
+      let height = 0;
+      let dpr = 1;
+      let centerX = 0;
+      let centerY = 0;
+      let baseRadius = 100;
+      let time = 0;
+      let droppedCount = 0;
+      let lastFrameTime = performance.now();
+
+      // Offscreen cached background (gradient + nebulae)
+      const bgCanvas = document.createElement("canvas");
+      const bgCtx = bgCanvas.getContext("2d");
+
+      // Scene entities
+      let stars = [];
+      let comets = [];
+      let stones = [];
+      let particles = [];
+      let spawnRings = [];
+      let nextCometTimer = 1.4;
+
+      const ORBIT_TILT = 0.62;
+
+      const PLANETS = [
+        {
+          name: "Mercury",
+          orbitFactor: 0.24,
+          sizeFactor: 0.017,
+          speed: 0.92,
+          angle: 0.6,
+          color: "#b8afa3",
+          dark: "#47403a",
+          atmosphere: "rgba(210, 195, 175, 0.2)",
+        },
+        {
+          name: "Venus",
+          orbitFactor: 0.36,
+          sizeFactor: 0.025,
+          speed: 0.64,
+          angle: 2.3,
+          color: "#e6b87c",
+          dark: "#634121",
+          atmosphere: "rgba(255, 210, 145, 0.3)",
+        },
+        {
+          name: "Earth",
+          orbitFactor: 0.5,
+          sizeFactor: 0.028,
+          speed: 0.48,
+          angle: 4.1,
+          color: "#3f8fe8",
+          dark: "#102850",
+          atmosphere: "rgba(110, 195, 255, 0.45)",
+          hasLand: true,
+          moon: { distance: 2.1, size: 0.28, speed: 2.4, angle: 0.4 },
+        },
+        {
+          name: "Mars",
+          orbitFactor: 0.64,
+          sizeFactor: 0.022,
+          speed: 0.36,
+          angle: 5.5,
+          color: "#d96d49",
+          dark: "#541f12",
+          atmosphere: "rgba(255, 140, 95, 0.28)",
+        },
+        {
+          name: "Saturn",
+          orbitFactor: 0.82,
+          sizeFactor: 0.04,
+          speed: 0.23,
+          angle: 1.5,
+          color: "#e0c286",
+          dark: "#5c4828",
+          atmosphere: "rgba(245, 215, 155, 0.32)",
+          hasRing: true,
+        },
+        {
+          name: "Neptune",
+          orbitFactor: 0.99,
+          sizeFactor: 0.032,
+          speed: 0.15,
+          angle: 3.4,
+          color: "#4374f2",
+          dark: "#12215c",
+          atmosphere: "rgba(105, 160, 255, 0.4)",
+        },
+      ];
+
+      const STONE_PALETTES = [
+        {
+          base: "#6e7382",
+          light: "#aab4c9",
+          dark: "#2d313d",
+          crater: "#242733",
+          glow: "rgba(125, 215, 255, 0.75)",
+          spark: "#8fe3ff",
+        },
+        {
+          base: "#7a6354",
+          light: "#c49c7e",
+          dark: "#36271f",
+          crater: "#291c15",
+          glow: "rgba(255, 175, 110, 0.75)",
+          spark: "#ffc182",
+        },
+        {
+          base: "#5b5575",
+          light: "#a799d4",
+          dark: "#262138",
+          crater: "#1d182d",
+          glow: "rgba(195, 155, 255, 0.75)",
+          spark: "#d1b3ff",
+        },
+        {
+          base: "#546b68",
+          light: "#8ec4ba",
+          dark: "#21302e",
+          crater: "#182422",
+          glow: "rgba(120, 245, 215, 0.7)",
+          spark: "#8effe5",
+        },
+        {
+          base: "#6f6a61",
+          light: "#bfb5a2",
+          dark: "#2f2c27",
+          crater: "#23201b",
+          glow: "rgba(255, 224, 150, 0.7)",
+          spark: "#ffe59e",
+        },
+      ];
+
+      function rand(min, max) {
+        return Math.random() * (max - min) + min;
+      }
+
+      function buildBackground() {
+        bgCanvas.width = width * dpr;
+        bgCanvas.height = height * dpr;
+        bgCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+        const bgGrad = bgCtx.createRadialGradient(
+          centerX,
+          centerY,
+          baseRadius * 0.08,
+          centerX,
+          centerY,
+          Math.max(width, height) * 0.85
+        );
+        bgGrad.addColorStop(0, "#10173a");
+        bgGrad.addColorStop(0.38, "#080d24");
+        bgGrad.addColorStop(0.75, "#040715");
+        bgGrad.addColorStop(1, "#02030a");
+        bgCtx.fillStyle = bgGrad;
+        bgCtx.fillRect(0, 0, width, height);
+
+        // Soft cosmic nebulae
+        const nebulae = [
+          { x: width * 0.2, y: height * 0.24, r: Math.max(width, height) * 0.36, color: "rgba(92, 54, 170, 0.16)" },
+          { x: width * 0.82, y: height * 0.68, r: Math.max(width, height) * 0.4, color: "rgba(26, 118, 178, 0.14)" },
+          { x: width * 0.72, y: height * 0.2, r: Math.max(width, height) * 0.28, color: "rgba(176, 62, 134, 0.1)" },
+          { x: width * 0.18, y: height * 0.78, r: Math.max(width, height) * 0.3, color: "rgba(38, 152, 158, 0.1)" },
+        ];
+
+        for (const n of nebulae) {
+          const g = bgCtx.createRadialGradient(n.x, n.y, 0, n.x, n.y, n.r);
+          g.addColorStop(0, n.color);
+          g.addColorStop(1, "rgba(0,0,0,0)");
+          bgCtx.fillStyle = g;
+          bgCtx.fillRect(0, 0, width, height);
+        }
+      }
+
+      function createStars() {
+        const count = Math.min(280, Math.max(120, Math.floor((width * height) / 4200)));
+        const hues = ["#ffffff", "#dce8ff", "#fff1d6", "#c2dcff", "#f3dcff"];
+        stars = [];
+        for (let i = 0; i < count; i++) {
+          stars.push({
+            x: Math.random() * width,
+            y: Math.random() * height,
+            size: Math.random() < 0.08 ? rand(1.6, 2.5) : rand(0.5, 1.5),
+            baseAlpha: rand(0.3, 0.95),
+            twinkleSpeed: rand(0.8, 3.2),
+            phase: rand(0, Math.PI * 2),
+            color: hues[Math.floor(Math.random() * hues.length)],
+            flare: Math.random() < 0.045,
+          });
+        }
+      }
+
+      function resize() {
+        dpr = Math.min(window.devicePixelRatio || 1, 2);
+        width = window.innerWidth;
+        height = window.innerHeight;
+        canvas.width = width * dpr;
+        canvas.height = height * dpr;
+        canvas.style.width = `${width}px`;
+        canvas.style.height = `${height}px`;
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+        centerX = width * 0.5;
+        centerY = height * 0.46;
+        baseRadius = Math.min(width * 0.46, height * 0.54);
+
+        buildBackground();
+        createStars();
+      }
+
+      function spawnComet(initial = false) {
+        const fromLeft = Math.random() < 0.5;
+        const speed = rand(210, 390);
+        const angle = fromLeft ? rand(0.18, 0.58) : Math.PI - rand(0.18, 0.58);
+        const startX = initial
+          ? fromLeft ? width * rand(0.08, 0.35) : width * rand(0.65, 0.92)
+          : fromLeft ? -60 : width + 60;
+        const startY = initial ? height * rand(0.12, 0.35) : rand(-40, height * 0.55);
+
+        const hueSet = [
+          { head: "#e6fbff", ion: "110, 220, 255", dust: "255, 240, 210" },
+          { head: "#fff6e0", ion: "160, 200, 255", dust: "255, 205, 130" },
+          { head: "#eef2ff", ion: "175, 155, 255", dust: "225, 235, 255" },
+        ];
+        const palette = hueSet[Math.floor(Math.random() * hueSet.length)];
+
+        comets.push({
+          x: startX,
+          y: startY,
+          vx: Math.cos(angle) * speed,
+          vy: Math.sin(angle) * speed,
+          size: rand(2.8, 5.2),
+          tailLength: rand(120, 240),
+          palette,
+        });
+      }
+
+      function spawnSpaceStone(x, y) {
+        const palette = STONE_PALETTES[Math.floor(Math.random() * STONE_PALETTES.length)];
+        const radius = rand(18, 30);
+        const sides = Math.floor(rand(9, 13));
+        const vertices = [];
+
+        for (let i = 0; i < sides; i++) {
+          const theta = (i / sides) * Math.PI * 2;
+          const wobble = rand(0.76, 1.12);
+          vertices.push({
+            x: Math.cos(theta) * radius * wobble,
+            y: Math.sin(theta) * radius * wobble,
+          });
+        }
+
+        // Procedural craters inside the stone
+        const craters = [];
+        const craterCount = Math.floor(rand(3, 6));
+        for (let i = 0; i < craterCount; i++) {
+          const a = rand(0, Math.PI * 2);
+          const dist = rand(radius * 0.12, radius * 0.52);
+          craters.push({
+            x: Math.cos(a) * dist,
+            y: Math.sin(a) * dist,
+            r: rand(radius * 0.11, radius * 0.24),
+          });
+        }
+
+        // Faint mineral cracks / veins
+        const veins = [];
+        const veinCount = Math.random() < 0.75 ? Math.floor(rand(1, 3)) : 0;
+        for (let i = 0; i < veinCount; i++) {
+          const a = rand(0, Math.PI * 2);
+          veins.push({
+            x1: Math.cos(a) * radius * rand(0.05, 0.25),
+            y1: Math.sin(a) * radius * rand(0.05, 0.25),
+            x2: Math.cos(a + rand(-0.4, 0.4)) * radius * rand(0.55, 0.8),
+            y2: Math.sin(a + rand(-0.4, 0.4)) * radius * rand(0.55, 0.8),
+          });
+        }
+
+        stones.push({
+          x,
+          y,
+          vx: rand(-18, 18),
+          vy: rand(25, 65),
+          gravity: rand(560, 760),
+          radius,
+          angle: rand(0, Math.PI * 2),
+          angularVel: rand(-2.8, 2.8),
+          palette,
+          vertices,
+          craters,
+          veins,
+          trailTimer: 0,
+        });
+
+        // Subtle spawn shockwave ring
+        spawnRings.push({
+          x,
+          y,
+          radius: radius * 0.6,
+          maxRadius: radius * 2.4,
+          life: 1,
+          color: palette.spark,
+        });
+
+        // Tiny spark burst on touch
+        for (let i = 0; i < 8; i++) {
+          const a = (i / 8) * Math.PI * 2 + rand(-0.25, 0.25);
+          const spd = rand(40, 120);
+          particles.push({
+            x,
+            y,
+            vx: Math.cos(a) * spd,
+            vy: Math.sin(a) * spd,
+            size: rand(1.4, 3),
+            life: 1,
+            decay: rand(1.8, 3),
+            color: palette.spark,
+          });
+        }
+
+        droppedCount++;
+        if (droppedCount >= 3) {
+          hintEl.classList.add("hidden");
+        }
+      }
+
+      function drawStars() {
+        for (const s of stars) {
+          const twinkle = 0.6 + 0.4 * Math.sin(time * s.twinkleSpeed + s.phase);
+          const alpha = s.baseAlpha * twinkle;
+          ctx.globalAlpha = alpha;
+          ctx.fillStyle = s.color;
+          ctx.beginPath();
+          ctx.arc(s.x, s.y, s.size, 0, Math.PI * 2);
+          ctx.fill();
+
+          if (s.flare) {
+            ctx.strokeStyle = s.color;
+            ctx.lineWidth = 0.7;
+            ctx.globalAlpha = alpha * 0.45;
+            const len = s.size * 4.5;
+            ctx.beginPath();
+            ctx.moveTo(s.x - len, s.y);
+            ctx.lineTo(s.x + len, s.y);
+            ctx.moveTo(s.x, s.y - len);
+            ctx.lineTo(s.x, s.y + len);
+            ctx.stroke();
+          }
+        }
+        ctx.globalAlpha = 1;
+      }
+
+      function drawOrbits() {
+        ctx.save();
+        ctx.translate(centerX, centerY);
+        for (const p of PLANETS) {
+          const rx = baseRadius * p.orbitFactor;
+          const ry = rx * ORBIT_TILT;
+          ctx.strokeStyle = "rgba(155, 190, 255, 0.12)";
+          ctx.lineWidth = 1;
+          ctx.beginPath();
+          ctx.ellipse(0, 0, rx, ry, 0, 0, Math.PI * 2);
+          ctx.stroke();
+        }
+        ctx.restore();
+      }
+
+      function drawSun() {
+        const sunRadius = Math.max(18, baseRadius * 0.105);
+        const pulse = 1 + Math.sin(time * 2.1) * 0.04;
+
+        // Outer halo
+        const outer = ctx.createRadialGradient(
+          centerX,
+          centerY,
+          sunRadius * 0.4,
+          centerX,
+          centerY,
+          sunRadius * 4.2 * pulse
+        );
+        outer.addColorStop(0, "rgba(255, 224, 130, 0.48)");
+        outer.addColorStop(0.28, "rgba(255, 160, 60, 0.22)");
+        outer.addColorStop(0.65, "rgba(255, 95, 30, 0.05)");
+        outer.addColorStop(1, "rgba(255, 80, 20, 0)");
+        ctx.fillStyle = outer;
+        ctx.beginPath();
+        ctx.arc(centerX, centerY, sunRadius * 4.2 * pulse, 0, Math.PI * 2);
+        ctx.fill();
+
+        // Sun sphere
+        const core = ctx.createRadialGradient(
+          centerX - sunRadius * 0.22,
+          centerY - sunRadius * 0.22,
+          sunRadius * 0.1,
+          centerX,
+          centerY,
+          sunRadius
+        );
+        core.addColorStop(0, "#fffbe0");
+        core.addColorStop(0.45, "#ffd45e");
+        core.addColorStop(0.85, "#ff8b2b");
+        core.addColorStop(1, "#e04f16");
+        ctx.fillStyle = core;
+        ctx.beginPath();
+        ctx.arc(centerX, centerY, sunRadius, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      function drawPlanet(p) {
+        const rx = baseRadius * p.orbitFactor;
+        const ry = rx * ORBIT_TILT;
+        const x = centerX + Math.cos(p.angle) * rx;
+        const y = centerY + Math.sin(p.angle) * ry;
+        const r = Math.max(4.5, baseRadius * p.sizeFactor);
+
+        // Direction toward the Sun for shading
+        const dx = centerX - x;
+        const dy = centerY - y;
+        const dist = Math.hypot(dx, dy) || 1;
+        const lx = (dx / dist) * r * 0.42;
+        const ly = (dy / dist) * r * 0.42;
+
+        // Back half of Saturn's ring
+        if (p.hasRing) {
+          ctx.save();
+          ctx.translate(x, y);
+          ctx.rotate(-0.34);
+          ctx.strokeStyle = "rgba(232, 208, 158, 0.55)";
+          ctx.lineWidth = r * 0.34;
+          ctx.beginPath();
+          ctx.ellipse(0, 0, r * 2.1, r * 0.62, 0, Math.PI, Math.PI * 2);
+          ctx.stroke();
+
+          ctx.strokeStyle = "rgba(180, 150, 100, 0.35)";
+          ctx.lineWidth = r * 0.12;
+          ctx.beginPath();
+          ctx.ellipse(0, 0, r * 2.48, r * 0.74, 0, Math.PI, Math.PI * 2);
+          ctx.stroke();
+          ctx.restore();
+        }
+
+        // Soft atmosphere glow
+        const atmo = ctx.createRadialGradient(x, y, r * 0.7, x, y, r * 1.55);
+        atmo.addColorStop(0, p.atmosphere);
+        atmo.addColorStop(1, "rgba(0,0,0,0)");
+        ctx.fillStyle = atmo;
+        ctx.beginPath();
+        ctx.arc(x, y, r * 1.55, 0, Math.PI * 2);
+        ctx.fill();
+
+        // Planet body
+        const grad = ctx.createRadialGradient(x + lx, y + ly, r * 0.12, x, y, r * 1.15);
+        grad.addColorStop(0, p.color);
+        grad.addColorStop(1, p.dark);
+        ctx.fillStyle = grad;
+        ctx.beginPath();
+        ctx.arc(x, y, r, 0, Math.PI * 2);
+        ctx.fill();
+
+        // Subtle green continents for Earth
+        if (p.hasLand) {
+          ctx.save();
+          ctx.beginPath();
+          ctx.arc(x, y, r, 0, Math.PI * 2);
+          ctx.clip();
+          ctx.fillStyle = "rgba(68, 185, 118, 0.58)";
+          ctx.beginPath();
+          ctx.ellipse(x - r * 0.25, y - r * 0.15, r * 0.42, r * 0.28, 0.4, 0, Math.PI * 2);
+          ctx.ellipse(x + r * 0.3, y + r * 0.22, r * 0.34, r * 0.22, -0.3, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.restore();
+        }
+
+        // Front half of Saturn's ring
+        if (p.hasRing) {
+          ctx.save();
+          ctx.translate(x, y);
+          ctx.rotate(-0.34);
+          ctx.strokeStyle = "rgba(242, 222, 178, 0.72)";
+          ctx.lineWidth = r * 0.34;
+          ctx.beginPath();
+          ctx.ellipse(0, 0, r * 2.1, r * 0.62, 0, 0, Math.PI);
+          ctx.stroke();
+
+          ctx.strokeStyle = "rgba(195, 165, 115, 0.45)";
+          ctx.lineWidth = r * 0.12;
+          ctx.beginPath();
+          ctx.ellipse(0, 0, r * 2.48, r * 0.74, 0, 0, Math.PI);
+          ctx.stroke();
+          ctx.restore();
+        }
+
+        // Tiny orbiting moon for Earth
+        if (p.moon) {
+          const mx = x + Math.cos(p.moon.angle) * r * p.moon.distance;
+          const my = y + Math.sin(p.moon.angle) * r * p.moon.distance * 0.65;
+          ctx.fillStyle = "#cfd8e8";
+          ctx.beginPath();
+          ctx.arc(mx, my, Math.max(1.8, r * p.moon.size), 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+
+      function drawComets(dt) {
+        for (let i = comets.length - 1; i >= 0; i--) {
+          const c = comets[i];
+          c.x += c.vx * dt;
+          c.y += c.vy * dt;
+
+          const speed = Math.hypot(c.vx, c.vy) || 1;
+          const nx = -c.vx / speed;
+          const ny = -c.vy / speed;
+          const tx = -ny;
+          const ty = nx;
+
+          const tailX = c.x + nx * c.tailLength;
+          const tailY = c.y + ny * c.tailLength;
+
+          // Wide soft dust tail
+          const dustGrad = ctx.createLinearGradient(c.x, c.y, tailX, tailY);
+          dustGrad.addColorStop(0, `rgba(${c.palette.dust}, 0.55)`);
+          dustGrad.addColorStop(0.35, `rgba(${c.palette.ion}, 0.22)`);
+          dustGrad.addColorStop(1, "rgba(0, 0, 0, 0)");
+
+          ctx.fillStyle = dustGrad;
+          ctx.beginPath();
+          ctx.moveTo(c.x + tx * c.size * 0.85, c.y + ty * c.size * 0.85);
+          ctx.lineTo(tailX, tailY);
+          ctx.lineTo(c.x - tx * c.size * 0.85, c.y - ty * c.size * 0.85);
+          ctx.closePath();
+          ctx.fill();
+
+          // Bright thin ion tail
+          const ionGrad = ctx.createLinearGradient(
+            c.x,
+            c.y,
+            c.x + nx * c.tailLength * 1.18,
+            c.y + ny * c.tailLength * 1.18
+          );
+          ionGrad.addColorStop(0, `rgba(${c.palette.ion}, 0.9)`);
+          ionGrad.addColorStop(1, "rgba(0, 0, 0, 0)");
+          ctx.strokeStyle = ionGrad;
+          ctx.lineWidth = c.size * 0.65;
+          ctx.beginPath();
+          ctx.moveTo(c.x, c.y);
+          ctx.lineTo(c.x + nx * c.tailLength * 1.18, c.y + ny * c.tailLength * 1.18);
+          ctx.stroke();
+
+          // Glowing coma head
+          const halo = ctx.createRadialGradient(c.x, c.y, 0, c.x, c.y, c.size * 4.5);
+          halo.addColorStop(0, c.palette.head);
+          halo.addColorStop(0.28, `rgba(${c.palette.ion}, 0.65)`);
+          halo.addColorStop(1, "rgba(0, 0, 0, 0)");
+          ctx.fillStyle = halo;
+          ctx.beginPath();
+          ctx.arc(c.x, c.y, c.size * 4.5, 0, Math.PI * 2);
+          ctx.fill();
+
+          // Occasional sparkling comet dust particle
+          if (Math.random() < 0.55) {
+            particles.push({
+              x: c.x + rand(-c.size, c.size),
+              y: c.y + rand(-c.size, c.size),
+              vx: nx * rand(10, 35) + rand(-12, 12),
+              vy: ny * rand(10, 35) + rand(-12, 12),
+              size: rand(0.9, 2.1),
+              life: 1,
+              decay: rand(1.1, 2.2),
+              color: `rgb(${c.palette.ion})`,
+            });
+          }
+
+          // Remove comet after leaving screen with tail
+          const margin = c.tailLength + 120;
+          if (
+            c.x < -margin ||
+            c.x > width + margin ||
+            c.y < -margin ||
+            c.y > height + margin
+          ) {
+            comets.splice(i, 1);
+          }
+        }
+      }
+
+      function drawSpawnRings(dt) {
+        for (let i = spawnRings.length - 1; i >= 0; i--) {
+          const ring = spawnRings[i];
+          ring.life -= dt * 2.5;
+          ring.radius += (ring.maxRadius - ring.radius) * Math.min(1, dt * 8);
+          if (ring.life <= 0) {
+            spawnRings.splice(i, 1);
+            continue;
+          }
+          ctx.save();
+          ctx.globalAlpha = ring.life * 0.55;
+          ctx.strokeStyle = ring.color;
+          ctx.lineWidth = 1.6;
+          ctx.beginPath();
+          ctx.arc(ring.x, ring.y, ring.radius, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.restore();
+        }
+      }
+
+      function drawParticles(dt) {
+        for (let i = particles.length - 1; i >= 0; i--) {
+          const pt = particles[i];
+          pt.x += pt.vx * dt;
+          pt.y += pt.vy * dt;
+          pt.life -= pt.decay * dt;
+          if (pt.life <= 0) {
+            particles.splice(i, 1);
+            continue;
+          }
+          ctx.globalAlpha = pt.life * 0.85;
+          ctx.fillStyle = pt.color;
+          ctx.beginPath();
+          ctx.arc(pt.x, pt.y, pt.size * (0.4 + pt.life * 0.6), 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.globalAlpha = 1;
+      }
+
+      function drawSpaceStone(stone) {
+        const { x, y, radius, angle, palette, vertices, craters, veins } = stone;
+
+        // Soft ambient glow behind stone
+        const glow = ctx.createRadialGradient(x, y, radius * 0.35, x, y, radius * 1.9);
+        glow.addColorStop(0, palette.glow.replace(/0\.\d+\)$/, "0.35)"));
+        glow.addColorStop(1, "rgba(0,0,0,0)");
+        ctx.fillStyle = glow;
+        ctx.beginPath();
+        ctx.arc(x, y, radius * 1.9, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.save();
+        ctx.translate(x, y);
+        ctx.rotate(angle);
+
+        // Irregular rock silhouette
+        ctx.beginPath();
+        ctx.moveTo(vertices[0].x, vertices[0].y);
+        for (let i = 1; i < vertices.length; i++) {
+          ctx.lineTo(vertices[i].x, vertices[i].y);
+        }
+        ctx.closePath();
+
+        // 3D rocky shading
+        const grad = ctx.createRadialGradient(
+          -radius * 0.3,
+          -radius * 0.35,
+          radius * 0.12,
+          0,
+          0,
+          radius * 1.15
+        );
+        grad.addColorStop(0, palette.light);
+        grad.addColorStop(0.55, palette.base);
+        grad.addColorStop(1, palette.dark);
+        ctx.fillStyle = grad;
+        ctx.fill();
+
+        // Clip interior details (craters + mineral veins)
+        ctx.save();
+        ctx.clip();
+
+        for (const c of craters) {
+          ctx.fillStyle = palette.crater;
+          ctx.beginPath();
+          ctx.arc(c.x, c.y, c.r, 0, Math.PI * 2);
+          ctx.fill();
+
+          // Subtle lit crater rim
+          ctx.strokeStyle = "rgba(255, 255, 255, 0.22)";
+          ctx.lineWidth = 1;
+          ctx.beginPath();
+          ctx.arc(c.x - c.r * 0.08, c.y - c.r * 0.08, c.r, 0.3, 2.3);
+          ctx.stroke();
+        }
+
+        // Glowing cosmic mineral veins
+        if (veins.length > 0) {
+          ctx.strokeStyle = palette.glow;
+          ctx.lineWidth = 1.4;
+          ctx.lineCap = "round";
+          for (const v of veins) {
+            ctx.beginPath();
+            ctx.moveTo(v.x1, v.y1);
+            ctx.lineTo(v.x2, v.y2);
+            ctx.stroke();
+          }
+        }
+
+        ctx.restore();
+
+        // Crisp rim highlight
+        ctx.strokeStyle = "rgba(235, 245, 255, 0.32)";
+        ctx.lineWidth = 1.1;
+        ctx.stroke();
+
+        ctx.restore();
+      }
+
+      function updateAndDrawStones(dt) {
+        for (let i = stones.length - 1; i >= 0; i--) {
+          const s = stones[i];
+          s.vy += s.gravity * dt;
+          s.x += s.vx * dt;
+          s.y += s.vy * dt;
+          s.angle += s.angularVel * dt;
+
+          // Emit falling space-dust trail
+          s.trailTimer += dt;
+          if (s.trailTimer >= 0.022) {
+            s.trailTimer = 0;
+            particles.push({
+              x: s.x + rand(-s.radius * 0.45, s.radius * 0.45),
+              y: s.y - s.radius * 0.25,
+              vx: rand(-18, 18),
+              vy: rand(-45, -15),
+              size: rand(1.6, 3.6),
+              life: 1,
+              decay: rand(2.2, 3.6),
+              color: s.palette.spark,
+            });
+          }
+
+          drawSpaceStone(s);
+
+          // Remove once it passes beyond the bottom of the screen
+          if (s.y - s.radius * 2 > height) {
+            stones.splice(i, 1);
+          }
+        }
+
+        counterEl.textContent = `Falling: ${stones.length}`;
+      }
+
+      function loop(now) {
+        const dt = Math.min(0.05, Math.max(0.001, (now - lastFrameTime) / 1000));
+        lastFrameTime = now;
+        time += dt;
+
+        // Draw cached deep space backdrop
+        ctx.drawImage(bgCanvas, 0, 0, width, height);
+
+        // Twinkling stars
+        drawStars();
+
+        // Orbital rings
+        drawOrbits();
+
+        // Advance planets and moons
+        const behindSun = [];
+        const inFrontOfSun = [];
+        for (const p of PLANETS) {
+          p.angle += p.speed * dt;
+          if (p.moon) p.moon.angle += p.moon.speed * dt;
+          if (Math.sin(p.angle) < 0) {
+            behindSun.push(p);
+          } else {
+            inFrontOfSun.push(p);
+          }
+        }
+
+        // Depth-sort planets relative to Sun
+        behindSun.sort((a, b) => Math.sin(a.angle) - Math.sin(b.angle));
+        inFrontOfSun.sort((a, b) => Math.sin(a.angle) - Math.sin(b.angle));
+
+        for (const p of behindSun) drawPlanet(p);
+        drawSun();
+        for (const p of inFrontOfSun) drawPlanet(p);
+
+        // Periodic comet spawning
+        nextCometTimer -= dt;
+        if (nextCometTimer <= 0) {
+          spawnComet(false);
+          nextCometTimer = rand(2.4, 5.2);
+        }
+        drawComets(dt);
+
+        // Interactive rings, dust particles, and falling space stones
+        drawSpawnRings(dt);
+        drawParticles(dt);
+        updateAndDrawStones(dt);
+
+        requestAnimationFrame(loop);
+      }
+
+      // Pointerdown handles mouse, touch, stylus & multi-touch cleanly
+      canvas.addEventListener("pointerdown", (e) => {
+        e.preventDefault();
+        const rect = canvas.getBoundingClientRect();
+        spawnSpaceStone(e.clientX - rect.left, e.clientY - rect.top);
+      });
+
+      window.addEventListener("resize", resize);
+
+      resize();
+      spawnComet(true);
+      requestAnimationFrame(loop);
+    })();
+  </script>
+</body>
+</html>
